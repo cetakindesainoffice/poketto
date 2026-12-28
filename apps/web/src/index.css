@@ -1,0 +1,160 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans:
+    'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system,
+    'Segoe UI', Roboto, sans-serif;
+
+  /* Ambient & surfaces (design.md §2.1) */
+  --color-ambient-start: #d9c7e3;
+  --color-ambient-mid: #e9d9df;
+  --color-ambient-end: #f4e5dc;
+  --color-canvas: #faf8f9;
+  --color-card: #ffffff;
+  --color-card-soft: #f3eeef;
+  --color-pill: #eae4e6;
+
+  /* Brand accents (§2.2) */
+  --color-plum: #4a2545;
+  --color-plum-deep: #3b1e38;
+  --color-accent: #7d4e78;
+  --color-accent-soft: #f1e6ef;
+  --color-mint: #2ba88a;
+  /* Darker variants for text on light surfaces so WCAG AA (>= 4.5:1) is met. */
+  --color-mint-text: #1f7a65;
+  --color-mint-soft: #e2f3ee;
+  --color-rose: #c84b63;
+  --color-rose-soft: #fbe7eb;
+
+  /* Text & borders (§2.3) — ink-3 is darkened from #9A9199 to reach 4.5:1. */
+  --color-ink: #181418;
+  --color-ink-2: #665e66;
+  --color-ink-3: #7a717a;
+  --color-line: #e8e0e4;
+
+  /* Sync status (§2.4) */
+  --color-pending: #c98a1e;
+  --color-pending-text: #8a5a00;
+  --color-pending-soft: #fbf1de;
+
+  /* Geometry (§4) */
+  --radius-card: 24px;
+  --radius-card-lg: 28px;
+  --radius-metric: 20px;
+  --shadow-card: 0 8px 24px rgba(24, 20, 24, 0.06);
+  --shadow-float: 0 12px 32px rgba(24, 20, 24, 0.1);
+  --shadow-fab: 10px 14px 24px rgba(74, 37, 69, 0.32);
+
+  --animate-fade: fade 180ms ease-out both;
+  --animate-sheet: sheet-up 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-pop: pop 180ms ease-out both;
+
+  @keyframes fade {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes sheet-up {
+    from {
+      opacity: 0;
+      transform: translateY(24px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @keyframes pop {
+    from {
+      opacity: 0;
+      transform: scale(0.92);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+}
+
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    min-height: 100dvh;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    overscroll-behavior-y: none;
+  }
+
+  button,
+  [role='button'] {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  /* Keep native date/time pickers on-brand and legible on mobile WebViews. */
+  input[type='date'],
+  input[type='datetime-local'] {
+    min-height: 44px;
+  }
+}
+
+@layer utilities {
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .pt-safe {
+    padding-top: env(safe-area-inset-top);
+  }
+
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .ambient-backdrop {
+    background:
+      radial-gradient(120% 90% at 12% 0%, var(--color-ambient-start) 0%, transparent 62%),
+      radial-gradient(110% 95% at 92% 4%, var(--color-ambient-end) 0%, transparent 60%),
+      linear-gradient(180deg, #e4d2e0 0%, var(--color-ambient-mid) 46%, rgba(250, 248, 249, 0) 100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}

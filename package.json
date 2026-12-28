@@ -1,0 +1,24 @@
+{
+  "name": "poketto",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Poketto — aplikasi pencatatan keuangan harian (offline-first, Web/PWA + Android/iOS).",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @poketto/web",
+    "build": "npm run build -w @poketto/web",
+    "preview": "npm run preview -w @poketto/web",
+    "typecheck": "npm run typecheck -w @poketto/db && npm run typecheck -w @poketto/web",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "^6.2.9",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

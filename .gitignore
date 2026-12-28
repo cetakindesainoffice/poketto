@@ -1,0 +1,35 @@
+node_modules/
+dist/
+dist-ssr/
+coverage/
+*.local
+.env
+.env.*
+!.env.example
+
+# Editor / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
+
+# Capacitor / native build output
+apps/web/android/
+apps/web/ios/
+apps/web/.gradle/
+apps/web/build/
+
+# Supabase local
+supabase/.branches/
+supabase/.temp/
+supabase/functions/.env
+
+# Test artifacts
+test-results/
+playwright-report/
+.playwright/
