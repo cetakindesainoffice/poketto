@@ -35,7 +35,8 @@ poketto/
 ├─ supabase/
 │  ├─ migrations/
 │  │  ├─ 20261228000000_init.sql
-│  │  └─ 20261228000001_delete_my_account.sql
+│  │  ├─ 20261228000001_delete_my_account.sql
+│  │  └─ 20261228000002_account_exists.sql
 │  └─ functions/delete-account/index.ts   # opsional (fallback)
 ├─ PRD.md
 ├─ design.md
@@ -91,8 +92,9 @@ Jika `apps/web/.env.local` belum diisi (atau masih berisi placeholder), aplikasi
 1. Buat proyek Supabase baru (region terdekat, mis. Singapore).
 2. Buka **SQL Editor** → jalankan file migrasi secara berurutan:
    1. tempel seluruh isi `supabase/migrations/20261228000000_init.sql` → **Run**;
-   2. tempel seluruh isi `supabase/migrations/20261228000001_delete_my_account.sql` → **Run**.
-   Atau lewat Supabase CLI (kedua file diterapkan sekaligus):
+   2. tempel seluruh isi `supabase/migrations/20261228000001_delete_my_account.sql` → **Run**;
+   3. tempel seluruh isi `supabase/migrations/20261228000002_account_exists.sql` → **Run**.
+   Atau lewat Supabase CLI (ketiga file diterapkan sekaligus):
 
    ```powershell
    npx supabase login
@@ -100,7 +102,7 @@ Jika `apps/web/.env.local` belum diisi (atau masih berisi placeholder), aplikasi
    npx supabase db push
    ```
 
-   > **Proyek yang sudah berjalan** (mis. sudah menjalankan `init.sql` sebelumnya): cukup jalankan file baru `20261228000001_delete_my_account.sql` di SQL Editor. Jangan edit atau menjalankan ulang `init.sql` yang lama.
+   > **Proyek yang sudah berjalan** (mis. sudah menjalankan `init.sql` sebelumnya): cukup jalankan file migrasi baru yang belum pernah diterapkan di SQL Editor — `20261228000001_delete_my_account.sql` dan `20261228000002_account_exists.sql` — masing-masing sekali. Jangan edit atau menjalankan ulang `init.sql` yang lama.
 
 Skrip migrasi membuat:
 
@@ -110,8 +112,9 @@ Skrip migrasi membuat:
 - Trigger penjaga domain: kategori sistem tidak dapat diubah, tipe kategori tidak dapat diubah bila sudah dipakai transaksi, validasi transaksi (tipe kategori harus cocok, kategori aktif untuk transaksi baru, transaksi lama tetap bisa diedit/dihapus walau kategorinya sudah dihapus).
 - Trigger `on_auth_user_created` → `handle_new_user()`: otomatis membuat profil, dompet `Saldo Utama` (saldo awal 0), dan 16 kategori bawaan (termasuk 2 kategori sistem `Penyesuaian Saldo Masuk/Keluar`).
 - RLS aktif di keempat tabel dengan policy `SELECT/INSERT/UPDATE` hanya untuk baris milik `auth.uid()`. **Tidak ada policy DELETE** — penghapusan oleh klien selalu berupa tombstone (`deleted_at`), hard delete hanya terjadi lewat cascade dari `auth.users` (hapus akun).
-- Grant: `authenticated` hanya `select, insert, update`; `anon` dicabut.
+- Grant: `authenticated` hanya `select, insert, update` pada keempat tabel; `anon` dicabut.
 - Fungsi `public.delete_my_account()` (`security definer`) untuk menghapus akun pemanggil sendiri (lihat §4.3).
+- Fungsi `public.account_exists(p_email text)` (`security definer`, `stable`) yang mengembalikan `true` bila email terdaftar di `auth.users` — dipakai layar masuk untuk membedakan email belum terdaftar dari kata sandi salah (lihat §7.3). `EXECUTE` diberikan ke `anon` dan `authenticated` karena layar masuk berjalan sebelum ada sesi; fungsi ini hanya mengembalikan boolean, tanpa data akun lain. Bila tidak diinginkan, lewati migrasi ini — aplikasi tetap berfungsi dengan pesan gabungan yang mengarahkan ke pendaftaran.
 
 Migrasi ini aman dijalankan sekali pada proyek baru. Untuk proyek yang sudah berjalan, buat migrasi baru (jangan edit yang sudah diterapkan).
 
@@ -308,7 +311,10 @@ Dari workspace web (`npm run <skrip> -w @poketto/web`):
 - Email + kata sandi (min. 8 karakter), sesi dikelola `supabase-js` (disimpan di `localStorage` dengan kunci `poketto-auth`; di Capacitor tetap berfungsi di WebView).
 - **Daftar**: `signUp` → bila proyek mematikan konfirmasi email dan sesi langsung ada, langsung masuk; jika akun sudah terdaftar Supabase mengembalikan `identities: []` dan aplikasi menampilkan pesan netral “Email sudah terdaftar. Silakan masuk.”; selain itu lanjut ke langkah verifikasi OTP (`verifyOtp({ type: 'signup' })`, kirim ulang via `auth.resend({ type: 'signup' })`).
 - Metadata pendaftaran (`options.data`) berisi `display_name` (awalan email) dan `timezone` perangkat; trigger database memakainya untuk membuat profil awal.
-- **Masuk**: `signInWithPassword`. Error “Email not confirmed” otomatis membuka langkah verifikasi OTP.
+- **Masuk**: `signInWithPassword`. Error “Email not confirmed” otomatis membuka langkah verifikasi OTP. Supabase mengembalikan error yang sama (`invalid_credentials`) untuk email yang belum terdaftar maupun kata sandi salah; setelah login ditolak, aplikasi memeriksa RPC `account_exists`:
+  - email belum terdaftar (mis. akun baru saja dihapus permanen) → langsung pindah ke formulir **Buat Akun Baru** dengan email terisi dan pesan “Anda belum memiliki akun. Silakan daftar terlebih dahulu.”;
+  - email terdaftar → pesan “Kata sandi salah. Periksa kembali kata sandi Anda, atau gunakan opsi "Lupa kata sandi?".”;
+  - RPC belum terpasang/tidak tersedia → pesan “Email atau kata sandi salah. Jika Anda belum memiliki akun, silakan daftar terlebih dahulu.” disertai tombol **Daftar sekarang** yang membuka formulir pendaftaran.
 - **Lupa kata sandi**: `resetPasswordForEmail` → langkah reset (`verifyOtp({ type: 'recovery' })` lalu `updateUser({ password })`; bila update gagal sesi pemulihan diakhiri dengan `signOut`).
 - Kode OTP berupa satu field 6 digit, cooldown kirim ulang 45 detik, pesan error berbahasa Indonesia (`lib/authErrors.ts`).
 - **Hapus akun**: konfirmasi ganda dengan mengetik `HAPUS` → RPC `delete_my_account` (real mode; fallback Edge Function `delete-account`) → bersihkan sesi & database lokal.
@@ -446,7 +452,7 @@ npm test
 npm run build
 ```
 
-Unit test yang tersedia (50 tes):
+Unit test yang tersedia (58 tes):
 
 - `packages/db/src/money.test.ts` — format IDR (termasuk signed & ringkas), sanitasi/pengelompokan input nominal, validasi skema zod transaksi/kategori/profil.
 - `packages/db/src/finance.test.ts` — saldo (termasuk transaksi bertanggal masa depan & tombstone), ringkasan periode, distribusi kategori (termasuk kategori terhapus & kategori sistem), filter riwayat, bucket tren, rentang periode minggu/bulan/kuartal/tahun, konversi tanggal-waktu lokal.
@@ -454,6 +460,8 @@ Unit test yang tersedia (50 tes):
 - `apps/web/src/lib/exportExcel.test.ts` — struktur lembar Ringkasan & Transaksi, angka/format, catatan berawalan `=` tetap teks, kondisi tanpa transaksi, dan berkas `.xlsx` valid (zip).
 - `apps/web/src/lib/exportPdf.test.ts` — sanitasi teks WinAnsi, PDF valid satu halaman, paginasi daftar transaksi panjang, dan kondisi tanpa transaksi.
 - `apps/web/src/lib/deleteAccount.test.ts` — pemanggilan RPC `delete_my_account`, fallback Edge Function, pesan saat keduanya belum tersedia, serta error sesi/jaringan.
+- `apps/web/src/lib/accountLookup.test.ts` — RPC `account_exists` (akun ada/tidak ada, normalisasi email) dan fallback `unknown` saat migrasi belum terpasang, error server, atau jaringan gagal.
+- `apps/web/src/lib/authErrors.test.ts` — pemetaan error Supabase ke bahasa Indonesia: kredensial salah mengarahkan ke pendaftaran, deteksi `invalid_credentials`, pesan kata sandi salah, verifikasi email, rate limit, dan jaringan.
 - `apps/web/src/lib/sync/engine.test.ts` — antrean offline, idempotensi/upsert (termasuk retry push yang sudah diterapkan tapi belum terkonfirmasi), penggabungan edit beruntun, prioritas push (kategori sebelum transaksi; tombstone setelah transaksi), konflik LWW (push & pull), error permanen tidak memblokir item lain, retry manual, penghapusan lokal untuk data yang belum pernah tersinkron, edit lokal saat push sedang berjalan, dan saldo dari buku besar.
 
 Verifikasi end-to-end yang disarankan sebelum rilis (dengan proyek Supabase sungguhan): daftar → OTP → verifikasi, login, lupa kata sandi, sinkronisasi dua perangkat, mode pesawat saat menambah/mengubah transaksi lalu online kembali, keluar akun dengan perubahan tertunda, ekspor, dan hapus akun.
@@ -470,6 +478,8 @@ Verifikasi end-to-end yang disarankan sebelum rilis (dengan proyek Supabase sung
 | SMTP kustom sudah diisi tapi email tidak masuk | 1) Pastikan toggle **Enable Custom SMTP** aktif dan sudah **Save**. 2) Cek **Logs → Auth Logs** ([tautan](https://supabase.com/dashboard/project/_/logs/auth-logs)) untuk error dari Supabase. 3) Cek **Transactional → Logs** di Brevo ([app-smtp.brevo.com/log](https://app-smtp.brevo.com/log)): kalau tidak ada entri sama sekali, Supabase belum berhasil menghubungi Brevo (host/port/username/key salah, atau Confirm email mati); kalau ada entri status *blocked/error*, baca alasannya (paling sering **sender belum Verified** di Brevo). 4) Pastikan Sender email di Supabase sama persis dengan sender yang berstatus **Verified** di **Brevo → Senders**. 5) Jika Brevo mencatat *delivered* tapi email tetap tidak ada, periksa Spam/Promosi/Semua Mail — sender `@gmail.com` lewat Brevo sering masuk Spam; pertimbangkan Gmail SMTP (Opsi A) atau domain sendiri. |
 | “Kode verifikasi salah atau sudah kedaluwarsa” padahal kode benar | Kode dari template lama (`{{ .ConfirmationURL }}`) atau sudah melewati Email OTP Expiration; kirim ulang kode setelah cooldown 45 detik. |
 | Login gagal “Email not confirmed” | Akun belum diverifikasi → aplikasi otomatis membuka langkah verifikasi; masukkan kode atau kirim ulang. |
+| Login dengan email yang belum terdaftar hanya menampilkan “Email atau kata sandi salah…” dan tidak langsung pindah ke formulir pendaftaran | Migrasi `20261228000002_account_exists.sql` belum dijalankan di proyek Supabase (aplikasi memakai pesan cadangan + tombol **Daftar sekarang**). Jalankan file tersebut di SQL Editor; tidak perlu deploy ulang. |
+| Login email terdaftar menampilkan “Kata sandi salah” padahal yakin benar | Periksa kapitalisasi/spasi kata sandi atau gunakan **Lupa kata sandi?**; bila akun baru saja didaftarkan, selesaikan dulu verifikasi OTP. |
 | “Email sudah terdaftar” saat mendaftar | Email memang sudah terdaftar; gunakan Masuk atau Lupa kata sandi. |
 | Sinkronisasi berhenti dengan pesan “Akses ditolak oleh kebijakan keamanan (RLS)” / “Skema server belum sesuai” | Migrasi belum diterapkan lengkap di proyek Supabase, atau baris mencoba merujuk data pengguna lain. Terapkan ulang migrasi dan periksa item bermasalah di layar Akun → **Coba Lagi & Sinkronkan**. |
 | Hapus akun gagal “Fitur hapus akun belum tersedia di server…” / 404 | Migrasi `20261228000001_delete_my_account.sql` belum dijalankan di SQL Editor, dan Edge Function `delete-account` juga belum dideploy (lihat §4.1 & §4.3). |

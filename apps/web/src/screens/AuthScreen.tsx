@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
+  ArrowRight,
   Eye,
   EyeOff,
   KeyRound,
@@ -12,7 +13,12 @@ import {
 import { DEFAULT_TIMEZONE, isValidTimeZone } from '@poketto/db';
 import { Button } from '../components/ui/Button';
 import { Field, inputClass } from '../components/ui/Field';
-import { authErrorMessage } from '../lib/authErrors';
+import { lookupAccount } from '../lib/accountLookup';
+import {
+  authErrorMessage,
+  isInvalidCredentialsError,
+  WRONG_PASSWORD_MESSAGE,
+} from '../lib/authErrors';
 import { getSupabase } from '../lib/supabase';
 import { useAuth } from '../state/AuthProvider';
 
@@ -121,6 +127,7 @@ export function AuthScreen() {
   const [otp, setOtp] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [showSignupAction, setShowSignupAction] = useState(false);
   const [busy, setBusy] = useState(false);
   const [resending, setResending] = useState(false);
   const [cooldown, setCooldown] = useState(0);
@@ -139,6 +146,7 @@ export function AuthScreen() {
     setStep(next);
     setError(options.error ?? null);
     setNotice(options.notice ?? null);
+    setShowSignupAction(false);
     if (!options.keepOtp) setOtp('');
     setPassword('');
     setConfirmPassword('');
@@ -162,6 +170,7 @@ export function AuthScreen() {
     event.preventDefault();
     setError(null);
     setNotice(null);
+    setShowSignupAction(false);
     const emailError = validateEmail();
     if (emailError) return setError(emailError);
     if (!password) return setError('Kata sandi wajib diisi.');
@@ -174,10 +183,34 @@ export function AuthScreen() {
         password,
       });
       if (signInError) {
-        if (signInError.message.toLowerCase().includes('email not confirmed')) {
+        if (
+          signInError.code === 'email_not_confirmed' ||
+          signInError.message.toLowerCase().includes('email not confirmed')
+        ) {
           goTo('verify', {
             notice: 'Email belum diverifikasi. Masukkan kode 6 digit dari email Anda atau kirim ulang kode.',
           });
+          return;
+        }
+        if (isInvalidCredentialsError(signInError)) {
+          // Supabase returns the same error for an unknown email and a wrong
+          // password. Ask the optional RPC which one it was so a deleted/new
+          // email can be guided straight to the signup form.
+          const account = await lookupAccount(trimmedEmail);
+          if (account === 'missing') {
+            goTo('signup', {
+              notice: 'Anda belum memiliki akun. Silakan daftar terlebih dahulu.',
+            });
+            return;
+          }
+          if (account === 'exists') {
+            setError(WRONG_PASSWORD_MESSAGE);
+            return;
+          }
+          // RPC not installed (or unreachable): keep a signup-friendly message
+          // with a direct button to the signup form.
+          setError(authErrorMessage(signInError));
+          setShowSignupAction(true);
           return;
         }
         setError(authErrorMessage(signInError));
@@ -460,9 +493,22 @@ export function AuthScreen() {
                     </button>
                   </div>
                   {error ? (
-                    <p role="alert" className="rounded-2xl bg-rose-soft px-3.5 py-3 text-[13px] font-medium leading-snug text-rose">
-                      {error}
-                    </p>
+                    <div
+                      role="alert"
+                      className="rounded-2xl bg-rose-soft px-3.5 py-3 text-[13px] font-medium leading-snug text-rose"
+                    >
+                      <p>{error}</p>
+                      {showSignupAction ? (
+                        <button
+                          type="button"
+                          onClick={() => goTo('signup')}
+                          className="mt-2 inline-flex min-h-9 items-center gap-1.5 rounded-full bg-white/75 px-3.5 text-xs font-semibold text-rose transition hover:bg-white"
+                        >
+                          Daftar sekarang
+                          <ArrowRight className="size-3.5" aria-hidden />
+                        </button>
+                      ) : null}
+                    </div>
                   ) : null}
                   <Button type="submit" size="lg" fullWidth loading={busy}>
                     Masuk
