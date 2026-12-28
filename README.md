@@ -9,7 +9,7 @@ Fitur utama:
 - **Laporan**: ringkasan pemasukan/pengeluaran/arus kas per periode (Mingguan, Bulanan, Kuartalan, Tahunan), gauge arus kas, tren harian/bulanan, distribusi pengeluaran per kategori (termasuk kategori yang sudah dihapus).
 - **Kategori** bawaan + kustom (ikon, tipe), soft-delete; riwayat tetap menampilkan nama kategori yang dihapus.
 - **Offline-first**: semua perubahan disimpan lebih dulu di IndexedDB perangkat, lalu disinkronkan otomatis dengan antrean keluar (outbox), idempotensi UUID, dan resolusi konflik last-write-wins (LWW).
-- **Akun**: login/daftar dengan email + kode OTP 6 digit, lupa kata sandi, profil & zona waktu, ekspor CSV/JSON, keluar akun, dan hapus akun permanen.
+- **Akun**: login/daftar dengan email + kode OTP 6 digit, lupa kata sandi, profil & zona waktu, ekspor laporan Excel/PDF, keluar akun, dan hapus akun permanen.
 - **Mode Demo** opsional tanpa Supabase (data lokal di perangkat).
 
 ---
@@ -33,8 +33,10 @@ poketto/
 ├─ packages/
 │  └─ db/                     # @poketto/db: tipe, skema zod, uang, periode, fungsi keuangan murni
 ├─ supabase/
-│  ├─ migrations/20261228000000_init.sql
-│  └─ functions/delete-account/index.ts
+│  ├─ migrations/
+│  │  ├─ 20261228000000_init.sql
+│  │  └─ 20261228000001_delete_my_account.sql
+│  └─ functions/delete-account/index.ts   # opsional (fallback)
 ├─ PRD.md
 ├─ design.md
 └─ package.json               # npm workspaces + skrip root
@@ -48,7 +50,7 @@ poketto/
 
 - **Node.js 22+** (disarankan 22 LTS atau lebih baru) dan **npm**.
 - Akun **Supabase** (untuk mode produksi).
-- Opsional: **Supabase CLI** (`npx supabase ...`) untuk menerapkan migrasi & mendeploy Edge Function.
+- Opsional: **Supabase CLI** (`npx supabase ...`) untuk menerapkan migrasi & (bila perlu) mendeploy Edge Function.
 - Opsional untuk mobile: **Android Studio** (Android) dan **macOS + Xcode + CocoaPods** (iOS).
 
 ---
@@ -87,14 +89,18 @@ Jika `apps/web/.env.local` belum diisi (atau masih berisi placeholder), aplikasi
 ### 4.1 Terapkan migrasi database
 
 1. Buat proyek Supabase baru (region terdekat, mis. Singapore).
-2. Buka **SQL Editor** → tempel seluruh isi `supabase/migrations/20261228000000_init.sql` → **Run**.
-   Atau lewat Supabase CLI:
+2. Buka **SQL Editor** → jalankan file migrasi secara berurutan:
+   1. tempel seluruh isi `supabase/migrations/20261228000000_init.sql` → **Run**;
+   2. tempel seluruh isi `supabase/migrations/20261228000001_delete_my_account.sql` → **Run**.
+   Atau lewat Supabase CLI (kedua file diterapkan sekaligus):
 
    ```powershell
    npx supabase login
    npx supabase link --project-ref <PROJECT_REF>
    npx supabase db push
    ```
+
+   > **Proyek yang sudah berjalan** (mis. sudah menjalankan `init.sql` sebelumnya): cukup jalankan file baru `20261228000001_delete_my_account.sql` di SQL Editor. Jangan edit atau menjalankan ulang `init.sql` yang lama.
 
 Skrip migrasi membuat:
 
@@ -105,6 +111,7 @@ Skrip migrasi membuat:
 - Trigger `on_auth_user_created` → `handle_new_user()`: otomatis membuat profil, dompet `Saldo Utama` (saldo awal 0), dan 16 kategori bawaan (termasuk 2 kategori sistem `Penyesuaian Saldo Masuk/Keluar`).
 - RLS aktif di keempat tabel dengan policy `SELECT/INSERT/UPDATE` hanya untuk baris milik `auth.uid()`. **Tidak ada policy DELETE** — penghapusan oleh klien selalu berupa tombstone (`deleted_at`), hard delete hanya terjadi lewat cascade dari `auth.users` (hapus akun).
 - Grant: `authenticated` hanya `select, insert, update`; `anon` dicabut.
+- Fungsi `public.delete_my_account()` (`security definer`) untuk menghapus akun pemanggil sendiri (lihat §4.3).
 
 Migrasi ini aman dijalankan sekali pada proyek baru. Untuk proyek yang sudah berjalan, buat migrasi baru (jangan edit yang sudah diterapkan).
 
@@ -191,18 +198,22 @@ Template lain (Invite, Magic Link, Change Email, Reauthentication) tidak dipakai
 
 Setelah semuanya disimpan, uji dengan mendaftar memakai email Anda sendiri: email harus berisi 6 digit angka, dan angka itu dimasukkan ke layar **Verifikasi Email** di aplikasi.
 
-### 4.3 Deploy Edge Function `delete-account`
+### 4.3 Hapus akun permanen (`delete_my_account`)
 
-Fungsi ini menghapus akun pemanggil secara permanen memakai service role di sisi server (kunci tidak pernah dikirim ke klien). Semua baris domain terhapus lewat `ON DELETE CASCADE` dari `auth.users`.
+Fitur hapus akun memakai fungsi database `public.delete_my_account()` dari migrasi `20261228000001_delete_my_account.sql` — **tidak perlu deploy Edge Function**.
 
-```powershell
-npx supabase link --project-ref <PROJECT_REF>
-npx supabase functions deploy delete-account
-```
+- Setelah pengguna mengetik `HAPUS`, aplikasi memanggil `supabase.rpc('delete_my_account')`.
+- Fungsi berjalan dengan hak pemiliknya (`security definer`), mengambil identitas dari `auth.uid()` (JWT yang sudah diverifikasi), lalu menghapus baris `auth.users` milik pemanggil. Semua data domain ikut terhapus lewat `ON DELETE CASCADE`.
+- `EXECUTE` hanya diberikan ke role `authenticated`; `public` dan `anon` dicabut sehingga pengguna tanpa sesi tidak dapat memanggilnya.
+- Bila fungsi RPC belum ada (proyek lama), aplikasi otomatis mencoba Edge Function opsional `delete-account` sebagai fallback. Edge Function ini memverifikasi JWT pemanggil (`auth.getUser()`) lalu memanggil `auth.admin.deleteUser` memakai service role di server:
 
-- Fungsi memverifikasi JWT pemanggil sendiri (`auth.getUser()`), lalu memanggil `auth.admin.deleteUser` memakai client service role.
-- Runtime Edge Function menyuntikkan `SUPABASE_URL`, `SUPABASE_ANON_KEY`, dan `SUPABASE_SERVICE_ROLE_KEY`. Jika fungsi mengembalikan `Server is not configured`, buka **Edge Functions → Secrets** (atau `npx supabase secrets set ...`) dan pastikan ketiganya terisi. Untuk proyek yang memakai API key model baru, isi `SUPABASE_ANON_KEY` dengan publishable key dan `SUPABASE_SERVICE_ROLE_KEY` dengan secret/service key.
-- Aplikasi memanggilnya lewat `supabase.functions.invoke('delete-account', { method: 'POST', body: {} })` setelah pengguna mengetik `HAPUS`.
+  ```powershell
+  npx supabase link --project-ref <PROJECT_REF>
+  npx supabase functions deploy delete-account
+  ```
+
+  Runtime Edge Function menyuntikkan `SUPABASE_URL`, `SUPABASE_ANON_KEY`, dan `SUPABASE_SERVICE_ROLE_KEY`. Jika fungsi mengembalikan `Server is not configured`, buka **Edge Functions → Secrets** (atau `npx supabase secrets set ...`) dan pastikan ketiganya terisi. Untuk proyek dengan API key model baru, isi `SUPABASE_ANON_KEY` dengan publishable key dan `SUPABASE_SERVICE_ROLE_KEY` dengan secret/service key.
+- Jika RPC maupun Edge Function belum tersedia, aplikasi menampilkan pesan “Fitur hapus akun belum tersedia di server. Pastikan migrasi database terbaru sudah dijalankan.” Jalankan migrasi `20261228000001_delete_my_account.sql`.
 
 ---
 
@@ -300,12 +311,19 @@ Dari workspace web (`npm run <skrip> -w @poketto/web`):
 - **Masuk**: `signInWithPassword`. Error “Email not confirmed” otomatis membuka langkah verifikasi OTP.
 - **Lupa kata sandi**: `resetPasswordForEmail` → langkah reset (`verifyOtp({ type: 'recovery' })` lalu `updateUser({ password })`; bila update gagal sesi pemulihan diakhiri dengan `signOut`).
 - Kode OTP berupa satu field 6 digit, cooldown kirim ulang 45 detik, pesan error berbahasa Indonesia (`lib/authErrors.ts`).
-- **Hapus akun**: konfirmasi ganda dengan mengetik `HAPUS` → Edge Function `delete-account` (real mode) → bersihkan sesi & database lokal.
+- **Hapus akun**: konfirmasi ganda dengan mengetik `HAPUS` → RPC `delete_my_account` (real mode; fallback Edge Function `delete-account`) → bersihkan sesi & database lokal.
 
-### 7.4 Ekspor data
+### 7.4 Ekspor laporan (Excel & PDF)
 
-- **CSV** (`poketto-transaksi-YYYY-MM-DD.csv`): pemisah `;` (cocok Excel `id-ID`), UTF-8 BOM, kolom `Tanggal;Waktu;Tipe;Kategori;Catatan;Nominal (IDR)`, urut kronologis (waktu sama diurutkan menurut waktu dibuat), transaksi terhapus tidak disertakan, sel teks diberi pelindung injeksi formula (`'` di depan bila diawali `= + - @ tab CR`), waktu mengikuti zona waktu profil.
-- **JSON** (`poketto-cadangan-YYYY-MM-DD.json`): `{ app, schemaVersion, exportedAt, profile, wallet, categories, transactions }` termasuk tombstone dan metadata sinkronisasi.
+Tombol **Ekspor Excel** dan **Ekspor PDF** di layar Akun membuat laporan dari seluruh transaksi aktif (transaksi terhapus tidak disertakan; transaksi bertanggal masa depan tetap dihitung) dengan format tanggal/nominal `id-ID` dan zona waktu profil. Library pembuat file dimuat terpisah (dynamic import) sehingga tidak memperberat muatan awal aplikasi dan tetap bisa dipakai offline setelah PWA terpasang.
+
+- **Excel** (`poketto-laporan-YYYY-MM-DD.xlsx`), dua lembar:
+  - `Ringkasan` — judul, profil, dompet, cakupan tanggal, waktu dibuat; ringkasan saldo awal, total pemasukan, total pengeluaran, arus kas bersih, saldo utama saat ini, dan jumlah transaksi; rincian pengeluaran dan pemasukan per kategori (total, jumlah transaksi, porsi).
+  - `Transaksi` — kolom Tanggal, Waktu, Tipe, Kategori, Catatan, Pemasukan (IDR), Pengeluaran (IDR); urut kronologis dengan pengurut stabil (waktu, waktu dibuat, id); baris total; header dibekukan dan dilengkapi filter otomatis; nominal berupa angka Excel (bisa dijumlahkan) dengan pemisah ribuan; catatan seperti `=...` disimpan sebagai teks biasa, bukan formula.
+- **PDF** (`poketto-laporan-YYYY-MM-DD.pdf`) A4:
+  - Halaman pertama: kop ungu dengan judul, profil, dompet, cakupan data, waktu dibuat, dan zona waktu; empat kartu ringkasan (Pemasukan, Pengeluaran, Arus Kas, Saldo Utama); rincian per kategori (Pengeluaran lalu Pemasukan); tabel daftar transaksi dengan nominal berwarna (`+` hijau, `-` merah).
+  - Tabel panjang otomatis berlanjut ke halaman berikutnya dengan header tabel berulang, header halaman, dan footer nomor “Halaman X dari Y”.
+  - Tanda kutip/garis pisah tipografis dinormalkan dan karakter di luar cakupan font bawaan PDF (mis. emoji) dibuang agar teks tetap rapi.
 
 ---
 
@@ -415,7 +433,7 @@ Atau manual: `npm run build -w @poketto/web` lalu `npx cap sync android` / `npx 
 ### 9.5 Catatan mobile
 
 - `localhost`/WebView Capacitor memakai skema `https://localhost` (Android) dan `capacitor://localhost` (iOS); pastikan keduanya ada di daftar Redirect URL Supabase.
-- Panggilan Edge Function, Auth, dan PostgREST berjalan di atas HTTPS.
+- Panggilan RPC/Edge Function, Auth, dan PostgREST berjalan di atas HTTPS.
 - Setelah mengubah konfigurasi native (ikon, nama, izin), lakukan `npx cap sync` ulang.
 
 ---
@@ -428,11 +446,14 @@ npm test
 npm run build
 ```
 
-Unit test yang tersedia (33 tes):
+Unit test yang tersedia (50 tes):
 
 - `packages/db/src/money.test.ts` — format IDR (termasuk signed & ringkas), sanitasi/pengelompokan input nominal, validasi skema zod transaksi/kategori/profil.
 - `packages/db/src/finance.test.ts` — saldo (termasuk transaksi bertanggal masa depan & tombstone), ringkasan periode, distribusi kategori (termasuk kategori terhapus & kategori sistem), filter riwayat, bucket tren, rentang periode minggu/bulan/kuartal/tahun, konversi tanggal-waktu lokal.
-- `apps/web/src/lib/export.test.ts` — CSV (BOM, pemisah, urutan, pelindung formula, kutip) dan JSON.
+- `apps/web/src/lib/report.test.ts` — model laporan bersama (ringkasan saldo/arus kas, rincian kategori, cakupan tanggal, urutan deterministik, fallback nama kategori, format persen).
+- `apps/web/src/lib/exportExcel.test.ts` — struktur lembar Ringkasan & Transaksi, angka/format, catatan berawalan `=` tetap teks, kondisi tanpa transaksi, dan berkas `.xlsx` valid (zip).
+- `apps/web/src/lib/exportPdf.test.ts` — sanitasi teks WinAnsi, PDF valid satu halaman, paginasi daftar transaksi panjang, dan kondisi tanpa transaksi.
+- `apps/web/src/lib/deleteAccount.test.ts` — pemanggilan RPC `delete_my_account`, fallback Edge Function, pesan saat keduanya belum tersedia, serta error sesi/jaringan.
 - `apps/web/src/lib/sync/engine.test.ts` — antrean offline, idempotensi/upsert (termasuk retry push yang sudah diterapkan tapi belum terkonfirmasi), penggabungan edit beruntun, prioritas push (kategori sebelum transaksi; tombstone setelah transaksi), konflik LWW (push & pull), error permanen tidak memblokir item lain, retry manual, penghapusan lokal untuk data yang belum pernah tersinkron, edit lokal saat push sedang berjalan, dan saldo dari buku besar.
 
 Verifikasi end-to-end yang disarankan sebelum rilis (dengan proyek Supabase sungguhan): daftar → OTP → verifikasi, login, lupa kata sandi, sinkronisasi dua perangkat, mode pesawat saat menambah/mengubah transaksi lalu online kembali, keluar akun dengan perubahan tertunda, ekspor, dan hapus akun.
@@ -451,7 +472,9 @@ Verifikasi end-to-end yang disarankan sebelum rilis (dengan proyek Supabase sung
 | Login gagal “Email not confirmed” | Akun belum diverifikasi → aplikasi otomatis membuka langkah verifikasi; masukkan kode atau kirim ulang. |
 | “Email sudah terdaftar” saat mendaftar | Email memang sudah terdaftar; gunakan Masuk atau Lupa kata sandi. |
 | Sinkronisasi berhenti dengan pesan “Akses ditolak oleh kebijakan keamanan (RLS)” / “Skema server belum sesuai” | Migrasi belum diterapkan lengkap di proyek Supabase, atau baris mencoba merujuk data pengguna lain. Terapkan ulang migrasi dan periksa item bermasalah di layar Akun → **Coba Lagi & Sinkronkan**. |
-| Hapus akun gagal “Server is not configured” / 404 | Edge Function `delete-account` belum dideploy atau secrets belum lengkap (lihat §4.3). |
+| Hapus akun gagal “Fitur hapus akun belum tersedia di server…” / 404 | Migrasi `20261228000001_delete_my_account.sql` belum dijalankan di SQL Editor, dan Edge Function `delete-account` juga belum dideploy (lihat §4.1 & §4.3). |
+| Hapus akun gagal “Sesi tidak valid atau akses ditolak” | Sesi login sudah kedaluwarsa atau `EXECUTE` fungsi `delete_my_account` tidak diberikan ke role `authenticated`; masuk ulang lalu jalankan ulang migrasi `20261228000001_delete_my_account.sql`. |
+| Ekspor Excel/PDF gagal atau tombol terus memuat | Pastikan build terbaru sudah ter-deploy (chunk dinamis `exportExcel`/`exportPdf` ikut terunggah); muat ulang halaman sekali agar service worker memperbarui cache, lalu coba lagi saat online pertama kali. |
 | Perubahan tidak terkirim saat offline | Normal: status `Pending Sync`, data aman di perangkat dan otomatis dikirim saat online. Jangan hapus data situs/aplikasi sebelum tersinkron. |
 | Aplikasi masih menampilkan versi lama setelah deploy | Service worker memakai `autoUpdate`; muat ulang halaman sekali lagi atau tutup-buka PWA. Pastikan build Cloudflare memakai output `apps/web/dist` terbaru. |
 | Ikon PWA perlu diubah | Edit `apps/web/scripts/generate-icons.mjs`, jalankan `npm run icons -w @poketto/web`, lalu build ulang. |
@@ -463,5 +486,5 @@ Verifikasi end-to-end yang disarankan sebelum rilis (dengan proyek Supabase sung
 
 - Mata uang tunggal IDR, satu dompet, tanpa anggaran/tujuan/multi-pengguna — sesuai PRD v0.3.
 - Format angka/tanggal terkunci `id-ID`.
-- Mode real memerlukan proyek Supabase yang sudah dikonfigurasi (migrasi, template OTP, SMTP, Edge Function).
+- Mode real memerlukan proyek Supabase yang sudah dikonfigurasi (migrasi termasuk `delete_my_account`, template OTP, SMTP). Edge Function `delete-account` hanya fallback opsional.
 - Proyek native Android/iOS dan build store tidak dibuat otomatis di lingkungan Windows; ikuti langkah §9.

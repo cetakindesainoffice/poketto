@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   CloudOff,
   Database,
-  FileJson,
   FileSpreadsheet,
+  FileText,
   Info,
   LogOut,
   RefreshCw,
@@ -25,10 +25,15 @@ import { Button } from '../components/ui/Button';
 import { Field, inputClass } from '../components/ui/Field';
 import { Sheet } from '../components/ui/Sheet';
 import { useLedger, useOutbox } from '../hooks/useLedger';
+import { invokeDeleteAccount } from '../lib/deleteAccount';
 import { seedDemoSampleData } from '../lib/demo';
-import { buildExportJSON, buildTransactionsCSV } from '../lib/export';
+import {
+  buildReportData,
+  downloadExcelReport,
+  downloadPdfReport,
+  reportFilename,
+} from '../lib/export';
 import { updateProfile } from '../lib/mutations';
-import { getSupabase } from '../lib/supabase';
 import { useAuth } from '../state/AuthProvider';
 import { useData } from '../state/DataProvider';
 import { useToast } from '../state/ToastProvider';
@@ -50,50 +55,6 @@ function timezoneLabel(timezone: string): string {
     return offset ? `${timezone} (${offset.replace('GMT', 'UTC')})` : timezone;
   } catch {
     return timezone;
-  }
-}
-
-function downloadFile(filename: string, content: string, mime: string): void {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.rel = 'noopener';
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
-}
-
-async function invokeDeleteAccount(): Promise<void> {
-  const supabase = getSupabase();
-  const { data, error } = await supabase.functions.invoke('delete-account', {
-    method: 'POST',
-    body: {},
-  });
-  if (error) {
-    let message = error.message || 'Gagal menghapus akun.';
-    const context = (error as { context?: unknown }).context;
-    if (context && typeof (context as Response).json === 'function') {
-      try {
-        const body = (await (context as Response).json()) as { error?: string; message?: string };
-        if (body?.error) message = body.error;
-        else if (body?.message) message = body.message;
-      } catch {
-        // Response body was not JSON; keep the original message.
-      }
-    }
-    if (
-      /failed to send a request|failed to fetch|networkerror|load failed/i.test(message)
-    ) {
-      message = 'Tidak dapat terhubung ke server. Periksa koneksi internet Anda.';
-    }
-    throw new Error(message);
-  }
-  const payload = data as { error?: string } | null;
-  if (payload && typeof payload === 'object' && payload.error) {
-    throw new Error(payload.error);
   }
 }
 
@@ -163,18 +124,33 @@ export function AccountScreen() {
   };
 
   // ----- Export -----
-  const handleExportCSV = () => {
-    const csv = buildTransactionsCSV(transactions, categories, timezone);
-    const stamp = localDateKey(Date.now(), timezone);
-    downloadFile(`poketto-transaksi-${stamp}.csv`, csv, 'text/csv;charset=utf-8');
-    notify(`${activeTransactions.length} transaksi diekspor ke CSV.`, 'success');
-  };
+  const [exporting, setExporting] = useState<'excel' | 'pdf' | null>(null);
 
-  const handleExportJSON = () => {
-    const json = buildExportJSON({ profile, wallet, categories, transactions });
-    const stamp = localDateKey(Date.now(), timezone);
-    downloadFile(`poketto-cadangan-${stamp}.json`, json, 'application/json;charset=utf-8');
-    notify('Semua data diekspor ke JSON.', 'success');
+  const runExport = async (format: 'excel' | 'pdf') => {
+    if (exporting) return;
+    const label = format === 'excel' ? 'Excel' : 'PDF';
+    setExporting(format);
+    try {
+      const now = Date.now();
+      const report = buildReportData({ profile, wallet, categories, transactions }, timezone, now);
+      const stamp = localDateKey(now, timezone);
+      const filename = reportFilename(format === 'excel' ? 'xlsx' : 'pdf', stamp);
+      if (format === 'excel') await downloadExcelReport(report, filename);
+      else await downloadPdfReport(report, filename);
+      notify(
+        `Laporan ${label} diunduh (${report.transactionCount} transaksi aktif).`,
+        'success',
+      );
+    } catch (error) {
+      notify(
+        error instanceof Error
+          ? `Gagal membuat laporan ${label}: ${error.message}`
+          : `Gagal membuat laporan ${label}.`,
+        'error',
+      );
+    } finally {
+      setExporting(null);
+    }
   };
 
   // ----- Demo sample -----
@@ -341,29 +317,33 @@ export function AccountScreen() {
 
           {/* Export */}
           <section className="rounded-card bg-card p-5 shadow-card">
-            <h2 className="text-base font-semibold text-ink">Ekspor Data</h2>
+            <h2 className="text-base font-semibold text-ink">Ekspor Laporan</h2>
             <p className="mt-0.5 text-[13px] leading-relaxed text-ink-2">
-              Unduh salinan data pribadimu kapan saja. CSV cocok untuk Excel (pemisah titik koma), JSON untuk
-              cadangan lengkap.
+              Unduh laporan keuangan rapi berisi ringkasan saldo, rincian per kategori, dan daftar
+              transaksi dalam format Excel atau PDF.
             </p>
             <div className="mt-4 grid gap-2 sm:grid-cols-2">
               <Button
                 variant="secondary"
                 icon={<FileSpreadsheet className="size-4" aria-hidden />}
-                onClick={handleExportCSV}
+                loading={exporting === 'excel'}
+                disabled={exporting !== null}
+                onClick={() => void runExport('excel')}
               >
-                Ekspor CSV
+                Ekspor Excel
               </Button>
               <Button
                 variant="secondary"
-                icon={<FileJson className="size-4" aria-hidden />}
-                onClick={handleExportJSON}
+                icon={<FileText className="size-4" aria-hidden />}
+                loading={exporting === 'pdf'}
+                disabled={exporting !== null}
+                onClick={() => void runExport('pdf')}
               >
-                Ekspor JSON
+                Ekspor PDF
               </Button>
             </div>
             <p className="mt-3 text-[11px] text-ink-3">
-              {activeTransactions.length} transaksi aktif · {categories.filter((category) => !category.deletedAt).length} kategori aktif
+              {activeTransactions.length} transaksi aktif · {categories.filter((category) => !category.deletedAt).length} kategori aktif · semua nominal IDR
             </p>
           </section>
         </div>
